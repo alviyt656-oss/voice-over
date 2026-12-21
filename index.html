@@ -30,7 +30,7 @@ audio{width:100%;margin-bottom:12px}
 <small id="count">0 karakter</small>
 </section>
 <section>
-<label>Karakter suara <select id="gender"><option value="f">Wanita</option><option value="m">Pria</option></select></label>
+<label>Karakter suara <select id="gender"><option value="f">Wanita</option><option value="m">Pria</option><option value="d">Pria (suara berat)</option></select></label>
 <label>Logat <select id="accent"><option value="a">Amerika</option><option value="b">Inggris (British)</option></select></label>
 <label>Vibe <select id="vibe">
 <option value="ceria">Ceria</option><option value="sedih">Sedih</option>
@@ -38,6 +38,8 @@ audio{width:100%;margin-bottom:12px}
 <label>Tempo: <span id="tempoLabel">1.00x</span>
 <input type="range" id="tempo" min="0.7" max="1.4" step="0.05" value="1"></label>
 </section>
+<section><label>Berat suara: <span id="deepLabel">0%</span>
+<input type="range" id="deep" min="0" max="25" step="1" value="0"></label></section>
 <button id="go">Buat audio</button>
 <p id="status" role="status">Pemakaian pertama mengunduh model suara, jadi perlu internet dan agak lama.</p>
 <section id="result" hidden>
@@ -49,6 +51,8 @@ audio{width:100%;margin-bottom:12px}
 const $ = id => document.getElementById(id);
 // Suara per logat+gender, lalu kecepatan dan jeda antarbagian (detik) per vibe
 const VOICES = {
+  ad: {ceria:'am_onyx', sedih:'am_onyx', puitis:'am_onyx', misterius:'am_onyx'},
+  bd: {ceria:'bm_lewis', sedih:'bm_lewis', puitis:'bm_lewis', misterius:'bm_lewis'},
   af: {ceria:'af_bella', sedih:'af_heart', puitis:'af_heart', misterius:'af_nicole'},
   am: {ceria:'am_puck', sedih:'am_michael', puitis:'am_michael', misterius:'am_fenrir'},
   bf: {ceria:'bf_emma', sedih:'bf_isabella', puitis:'bf_isabella', misterius:'bf_emma'},
@@ -57,6 +61,7 @@ const VOICES = {
 const VIBES = {ceria:[1.08,.15], sedih:[.88,.6], puitis:[.9,.75], misterius:[.85,.65]};
 
 $('tempo').oninput = () => $('tempoLabel').textContent = Number($('tempo').value).toFixed(2) + 'x';
+$('deep').oninput = () => $('deepLabel').textContent = $('deep').value + '%';
 $('text').oninput = () => $('count').textContent = $('text').value.length.toLocaleString('id-ID') + ' karakter';
 
 // Pecah per kalimat, maksimal 300 karakter, agar model tidak memotong teks
@@ -98,21 +103,35 @@ $('go').onclick = async () => {
     if (!tts) {
       status.textContent = 'Mengunduh model suara...';
       const {KokoroTTS} = await import('https://cdn.jsdelivr.net/npm/kokoro-js@1.2.1/+esm');
-      tts = await KokoroTTS.from_pretrained('onnx-community/Kokoro-82M-v1.0-ONNX', {dtype:'q8', device:'wasm'});
+      // Pakai GPU bila ada (unduhan lebih besar), kalau tidak pakai CPU
+      const gpu = await navigator.gpu?.requestAdapter().catch(() => null);
+      const last = {};
+      tts = await KokoroTTS.from_pretrained('onnx-community/Kokoro-82M-v1.0-ONNX', {
+        device: gpu ? 'webgpu' : 'wasm',
+        dtype: gpu ? 'fp32' : 'q8',
+        progress_callback: p => {
+          if (p.status === 'progress' && p.file.endsWith('.onnx') && last.v !== Math.round(p.progress)) {
+            last.v = Math.round(p.progress);
+            status.textContent = `Mengunduh model (${gpu ? 'GPU' : 'CPU'}): ${last.v}%`;
+          }
+        }
+      });
     }
     const vibe = $('vibe').value, [rateMul, pause] = VIBES[vibe];
     const voice = VOICES[$('accent').value + $('gender').value][vibe];
-    const speed = Number($('tempo').value) * rateMul;
+    // Nada diturunkan lewat sample rate; kecepatan model dinaikkan agar tempo tetap sama
+    const pitch = 1 - Number($('deep').value) / 100;
+    const speed = Number($('tempo').value) * rateMul / pitch;
     const audio = []; let rate = 24000;
     for (const [n, part] of parts.entries()) {
       status.textContent = `Membuat audio ${n + 1} dari ${parts.length}...`;
       await new Promise(requestAnimationFrame);
       const r = await tts.generate(part, {voice, speed});
       rate = r.sampling_rate;
-      audio.push(r.audio, new Float32Array(Math.round(rate * pause)));
+      audio.push(r.audio, new Float32Array(Math.round(rate * pause * pitch)));
     }
     if (url) URL.revokeObjectURL(url);
-    url = URL.createObjectURL(wav(audio, rate));
+    url = URL.createObjectURL(wav(audio, Math.round(rate * pitch)));
     $('player').src = url;
     $('download').href = url;
     $('download').download = ($('title').value.trim().replace(/[\\/:*?"<>|]/g, '') || 'narasi') + '.wav';
