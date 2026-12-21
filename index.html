@@ -1,0 +1,128 @@
+<!doctype html>
+<html lang="id">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Generator Suara Tanpa API Key</title>
+<style>
+:root{color-scheme:light;--bg:#eef1f7;--card:#fff;--ink:#17213a;--mut:#5b6580;--line:#cbd2e1;--acc:#3b45c4}
+@media(prefers-color-scheme:dark){:root{color-scheme:dark;--bg:#10162a;--card:#19213a;--ink:#eef1fb;--mut:#a6aecb;--line:#323c5c;--acc:#8f98ff}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 system-ui,sans-serif;padding:20px}
+main{max-width:720px;margin:auto}
+h1{font:700 2rem/1.2 Georgia,serif;margin:8px 0 16px}
+section{background:var(--card);border-radius:14px;padding:18px;margin-bottom:14px}
+label{display:block;font-weight:600;margin-bottom:12px}
+input,select,textarea{display:block;width:100%;margin-top:4px;padding:10px;border:1px solid var(--line);border-radius:8px;background:var(--card);color:var(--ink);font:inherit}
+textarea{min-height:220px;resize:vertical}
+button,.dl{display:block;width:100%;padding:14px;border:0;border-radius:10px;background:var(--acc);color:var(--card);font:700 1rem system-ui;text-align:center;text-decoration:none;cursor:pointer}
+button:disabled{opacity:.5;cursor:wait}
+audio{width:100%;margin-bottom:12px}
+#status,small{color:var(--mut)}
+</style>
+</head>
+<body>
+<main>
+<h1>Generator Suara</h1>
+<section>
+<label>Judul file <input id="title" placeholder="narasi-saya"></label>
+<label>Narasi (bahasa Inggris) <textarea id="text" placeholder="Type or paste your narration here..."></textarea></label>
+<small id="count">0 karakter</small>
+</section>
+<section>
+<label>Karakter suara <select id="gender"><option value="f">Wanita</option><option value="m">Pria</option></select></label>
+<label>Logat <select id="accent"><option value="a">Amerika</option><option value="b">Inggris (British)</option></select></label>
+<label>Vibe <select id="vibe">
+<option value="ceria">Ceria</option><option value="sedih">Sedih</option>
+<option value="puitis">Puitis</option><option value="misterius">Suara misterius</option></select></label>
+<label>Tempo: <span id="tempoLabel">1.00x</span>
+<input type="range" id="tempo" min="0.7" max="1.4" step="0.05" value="1"></label>
+</section>
+<button id="go">Buat audio</button>
+<p id="status" role="status">Pemakaian pertama mengunduh model suara, jadi perlu internet dan agak lama.</p>
+<section id="result" hidden>
+<audio id="player" controls></audio>
+<a class="dl" id="download">Unduh .wav</a>
+</section>
+</main>
+<script type="module">
+const $ = id => document.getElementById(id);
+// Suara per logat+gender, lalu kecepatan dan jeda antarbagian (detik) per vibe
+const VOICES = {
+  af: {ceria:'af_bella', sedih:'af_heart', puitis:'af_heart', misterius:'af_nicole'},
+  am: {ceria:'am_puck', sedih:'am_michael', puitis:'am_michael', misterius:'am_fenrir'},
+  bf: {ceria:'bf_emma', sedih:'bf_isabella', puitis:'bf_isabella', misterius:'bf_emma'},
+  bm: {ceria:'bm_fable', sedih:'bm_george', puitis:'bm_george', misterius:'bm_lewis'}
+};
+const VIBES = {ceria:[1.08,.15], sedih:[.88,.6], puitis:[.9,.75], misterius:[.85,.65]};
+
+$('tempo').oninput = () => $('tempoLabel').textContent = Number($('tempo').value).toFixed(2) + 'x';
+$('text').oninput = () => $('count').textContent = $('text').value.length.toLocaleString('id-ID') + ' karakter';
+
+// Pecah per kalimat, maksimal 300 karakter, agar model tidak memotong teks
+function split(text, max = 300) {
+  const out = [];
+  for (let s of text.match(/[^.!?\n]+[.!?]*/g) || []) {
+    s = s.trim();
+    while (s.length > max) {
+      let i = s.lastIndexOf(' ', max); if (i < 1) i = max;
+      out.push(s.slice(0, i)); s = s.slice(i).trim();
+    }
+    if (s) out.push(s);
+  }
+  return out;
+}
+
+function wav(chunks, rate) {
+  const len = chunks.reduce((n, c) => n + c.length, 0) * 2;
+  const v = new DataView(new ArrayBuffer(44 + len));
+  const str = (o, s) => [...s].forEach((c, i) => v.setUint8(o + i, c.charCodeAt(0)));
+  str(0,'RIFF'); v.setUint32(4, 36 + len, true); str(8,'WAVE'); str(12,'fmt ');
+  v.setUint32(16, 16, true); v.setUint16(20, 1, true); v.setUint16(22, 1, true);
+  v.setUint32(24, rate, true); v.setUint32(28, rate * 2, true);
+  v.setUint16(32, 2, true); v.setUint16(34, 16, true);
+  str(36,'data'); v.setUint32(40, len, true);
+  let o = 44;
+  for (const c of chunks) for (const x of c) {
+    v.setInt16(o, Math.max(-1, Math.min(1, x)) * 32767, true); o += 2;
+  }
+  return new Blob([v], {type:'audio/wav'});
+}
+
+let tts, url;
+$('go').onclick = async () => {
+  const parts = split($('text').value), status = $('status');
+  if (!parts.length) { status.textContent = 'Isi narasi dulu.'; return; }
+  $('go').disabled = true; $('result').hidden = true;
+  try {
+    if (!tts) {
+      status.textContent = 'Mengunduh model suara...';
+      const {KokoroTTS} = await import('https://cdn.jsdelivr.net/npm/kokoro-js@1.2.1/+esm');
+      tts = await KokoroTTS.from_pretrained('onnx-community/Kokoro-82M-v1.0-ONNX', {dtype:'q8', device:'wasm'});
+    }
+    const vibe = $('vibe').value, [rateMul, pause] = VIBES[vibe];
+    const voice = VOICES[$('accent').value + $('gender').value][vibe];
+    const speed = Number($('tempo').value) * rateMul;
+    const audio = []; let rate = 24000;
+    for (const [n, part] of parts.entries()) {
+      status.textContent = `Membuat audio ${n + 1} dari ${parts.length}...`;
+      await new Promise(requestAnimationFrame);
+      const r = await tts.generate(part, {voice, speed});
+      rate = r.sampling_rate;
+      audio.push(r.audio, new Float32Array(Math.round(rate * pause)));
+    }
+    if (url) URL.revokeObjectURL(url);
+    url = URL.createObjectURL(wav(audio, rate));
+    $('player').src = url;
+    $('download').href = url;
+    $('download').download = ($('title').value.trim().replace(/[\\/:*?"<>|]/g, '') || 'narasi') + '.wav';
+    $('result').hidden = false;
+    status.textContent = 'Selesai.';
+  } catch (e) {
+    status.textContent = 'Gagal: ' + e.message;
+  }
+  $('go').disabled = false;
+};
+</script>
+</body>
+</html>
